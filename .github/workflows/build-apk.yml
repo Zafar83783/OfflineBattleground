@@ -1,0 +1,93 @@
+name: Build Offline Battleground APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Agar tum ne zip upload ki hai to yahan khud unzip ho jayegi (repo ke root wali *.zip)
+      - name: Unzip project (if uploaded as zip) and locate it
+        run: |
+          set -e
+          if ls ./*.zip >/dev/null 2>&1; then
+            mkdir -p _proj
+            for z in ./*.zip; do
+              echo "Unzipping $z"
+              unzip -q -o "$z" -d _proj
+            done
+          fi
+          SETTINGS=$(find . -name settings.gradle -not -path './.git/*' | sort | head -n 1)
+          if [ -z "$SETTINGS" ]; then
+            echo "::error::settings.gradle nahi mili. Zip repo ke root mein upload karo."
+            ls -la
+            exit 1
+          fi
+          DIR=$(dirname "$SETTINGS")
+          echo "Project folder: $DIR"
+          echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
+
+      # three.js (game engine) build ke waqt download hota hai aur APK ke andar bundle ho jata hai,
+      # isliye game chalte waqt internet nahi chahiye.
+      - name: Bundle three.js into the app
+        run: |
+          set -e
+          A="$PROJECT_DIR/app/src/main/assets"
+          mkdir -p "$A"
+          if [ ! -s "$A/three.min.js" ] || [ "$(stat -c%s "$A/three.min.js")" -lt 400000 ]; then
+            for U in \
+              "https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js" \
+              "https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js" \
+              "https://unpkg.com/three@0.128.0/build/three.min.js"; do
+              echo "Trying $U"
+              if curl -fsSL --retry 3 --max-time 90 "$U" -o "$A/three.min.js" && [ "$(stat -c%s "$A/three.min.js")" -gt 400000 ]; then
+                break
+              fi
+              rm -f "$A/three.min.js"
+            done
+          fi
+          if [ ! -s "$A/three.min.js" ]; then
+            echo "::error::three.min.js download nahi ho saki (teeno mirrors fail)."
+            exit 1
+          fi
+          echo "three.min.js size: $(stat -c%s "$A/three.min.js") bytes"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android platform and build-tools
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build debug APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: OfflineBattleground-APK
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
