@@ -68,13 +68,30 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android platform and build-tools
+      # GitHub runner mein Android SDK pehle se installed hota hai. android-actions/setup-android
+      # ab is runner par fail hota hai ("Failed to find package 'tools'"), isliye use hata diya;
+      # hum runner ka apna SDK use karte hain aur sirf zaroori platform/build-tools lagate hain.
+      - name: Prepare Android SDK
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          set -e
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK" ]; then
+            echo "::error::Android SDK folder nahi mila: $SDK"
+            exit 1
+          fi
+          SDKM=$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$SDKM" ] || [ ! -x "$SDKM" ]; then
+            echo "::error::sdkmanager nahi mila ($SDK/cmdline-tools/*/bin/sdkmanager)"
+            ls -la "$SDK" "$SDK/cmdline-tools" || true
+            exit 1
+          fi
+          echo "SDK: $SDK"
+          echo "sdkmanager: $SDKM"
+          yes | "$SDKM" --sdk_root="$SDK" --licenses > /dev/null || true
+          "$SDKM" --sdk_root="$SDK" "platforms;android-34" "build-tools;34.0.0"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "sdk.dir=$SDK" > "$PROJECT_DIR/local.properties"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
