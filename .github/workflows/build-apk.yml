@@ -89,6 +89,8 @@ jobs:
           echo "sdkmanager: $SDKM"
           yes | "$SDKM" --sdk_root="$SDK" --licenses > /dev/null || true
           "$SDKM" --sdk_root="$SDK" "platforms;android-34" "build-tools;34.0.0"
+          # compileSdk 35 sirf doosre mauqe (fallback) ke liye; na mile to koi masla nahi
+          "$SDKM" --sdk_root="$SDK" "platforms;android-35" || echo "platform 35 install nahi hua (zaroori nahi)"
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
           echo "sdk.dir=$SDK" > "$PROJECT_DIR/local.properties"
@@ -98,13 +100,44 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build debug APK
+      # 1) ads wala (AdMob) build. Agar AdMob ki wajah se (dependency / compileSdk) fail ho to game ka build nahi rukta:
+      # 2) compileSdk 35 ke saath dobara koshish, 3) phir bina-ads version (inaam seedha milte hain).
+      - name: Build APK WITH ads (AdMob)
+        id: b_ads
+        continue-on-error: true
         working-directory: ${{ env.PROJECT_DIR }}
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: gradle assembleAdsDebug --no-daemon --stacktrace
+
+      - name: Build APK WITH ads, compileSdk 35 (second chance)
+        id: b_ads35
+        if: steps.b_ads.outcome == 'failure'
+        continue-on-error: true
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: gradle assembleAdsDebug -Pcsdk=35 -Pandroid.suppressUnsupportedCompileSdk=35 --no-daemon --stacktrace
+
+      - name: Build APK WITHOUT ads (fallback)
+        id: b_noads
+        if: steps.b_ads.outcome == 'failure' && steps.b_ads35.outcome == 'failure'
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: gradle assembleNoadsDebug --no-daemon --stacktrace
+
+      - name: Which version was built
+        if: always()
+        run: |
+          if [ "${{ steps.b_ads.outcome }}" = "success" ]; then
+            echo "### OK: ADS version (AdMob, Google TEST ads)" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.b_ads35.outcome }}" = "success" ]; then
+            echo "### OK: ADS version (AdMob, compileSdk 35)" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.b_noads.outcome }}" = "success" ]; then
+            echo "### WARNING: AdMob build failed twice. This APK is the NO-ADS version (rewards are given for free)." >> "$GITHUB_STEP_SUMMARY"
+            echo "Open the log of step 'Build APK WITH ads (AdMob)' and send me the error to fix ads." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### FAILED: no APK was built. Open the red step's log." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: OfflineBattleground-APK
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/*/debug/*.apk
           if-no-files-found: error
